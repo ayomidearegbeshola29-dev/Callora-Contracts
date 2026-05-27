@@ -748,7 +748,7 @@ fn set_authorized_caller_sets_and_emits_event() {
     let settlement = Address::generate(&env);
     client.set_settlement(&owner, &settlement);
 
-    client.set_authorized_caller(&Some(new_caller.clone()));
+    client.set_authorized_caller(&owner, &Some(new_caller.clone()));
 
     let events = env.events().all();
     let ev = events.last().expect("expected set_authorized_caller event");
@@ -1539,6 +1539,83 @@ fn withdraw_to_insufficient_balance_fails() {
 
     let result = client.try_withdraw_to(&recipient, &500);
     assert!(result.is_err(), "expected error for insufficient balance");
+}
+
+#[test]
+#[should_panic(expected = "cannot withdraw to vault address")]
+fn withdraw_to_vault_address_fails() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let (vault_address, client) = create_vault(&env);
+    let (usdc, _, usdc_admin) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    fund_vault(&usdc_admin, &vault_address, 1000);
+    client.init(&owner, &usdc, &Some(1000), &None, &None, &None, &None);
+
+    // Attempt to withdraw to the vault itself
+    client.withdraw_to(&vault_address, &100);
+}
+
+#[test]
+#[should_panic(expected = "cannot withdraw to token address")]
+fn withdraw_to_token_address_fails() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let (vault_address, client) = create_vault(&env);
+    let (usdc, _, usdc_admin) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    fund_vault(&usdc_admin, &vault_address, 1000);
+    client.init(&owner, &usdc, &Some(1000), &None, &None, &None, &None);
+
+    // Attempt to withdraw to the USDC token contract
+    client.withdraw_to(&usdc, &100);
+}
+
+#[test]
+fn withdraw_to_while_paused_succeeds() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let (vault_address, client) = create_vault(&env);
+    let (usdc, usdc_client, usdc_admin) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    fund_vault(&usdc_admin, &vault_address, 1000);
+    client.init(&owner, &usdc, &Some(1000), &None, &None, &None, &None);
+
+    // Pause the vault
+    client.pause(&owner);
+    assert!(client.is_paused());
+
+    // Withdraw should still work while paused (emergency recovery)
+    let remaining = client.withdraw_to(&recipient, &300);
+    assert_eq!(remaining, 700);
+    assert_eq!(client.balance(), 700);
+    assert_eq!(usdc_client.balance(&recipient), 300);
+}
+
+#[test]
+fn withdraw_while_paused_succeeds() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let (vault_address, client) = create_vault(&env);
+    let (usdc, usdc_client, usdc_admin) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    fund_vault(&usdc_admin, &vault_address, 1000);
+    client.init(&owner, &usdc, &Some(1000), &None, &None, &None, &None);
+
+    // Pause the vault
+    client.pause(&owner);
+    assert!(client.is_paused());
+
+    // Withdraw should still work while paused (emergency recovery)
+    let remaining = client.withdraw(&200);
+    assert_eq!(remaining, 800);
+    assert_eq!(client.balance(), 800);
+    assert_eq!(usdc_client.balance(&owner), 200);
 }
 
 // ---------------------------------------------------------------------------
@@ -2827,9 +2904,63 @@ fn test_set_authorized_caller() {
     env.mock_all_auths();
     client.init(&owner, &usdc, &None, &None, &None, &None, &None);
 
-    client.set_authorized_caller(&Some(auth_caller.clone()));
+    client.set_authorized_caller(&owner, &Some(auth_caller.clone()));
     let meta = client.get_meta();
     assert_eq!(meta.authorized_caller, Some(auth_caller));
+}
+
+#[test]
+#[should_panic(expected = "unauthorized: owner only")]
+fn set_authorized_caller_non_owner_fails() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let non_owner = Address::generate(&env);
+    let new_caller = Address::generate(&env);
+    let (_, client) = create_vault(&env);
+    let (usdc, _, _) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    client.init(&owner, &usdc, &None, &None, &None, &None, &None);
+
+    // Attempt to set authorized caller as non-owner
+    client.set_authorized_caller(&non_owner, &Some(new_caller));
+}
+
+#[test]
+#[should_panic(expected = "authorized_caller cannot be vault address")]
+fn set_authorized_caller_vault_address_fails() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let (vault_address, client) = create_vault(&env);
+    let (usdc, _, _) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    client.init(&owner, &usdc, &None, &None, &None, &None, &None);
+
+    // Attempt to set vault itself as authorized caller
+    client.set_authorized_caller(&owner, &Some(vault_address));
+}
+
+#[test]
+fn set_authorized_caller_clear_succeeds() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let auth_caller = Address::generate(&env);
+    let (_, client) = create_vault(&env);
+    let (usdc, _, _) = create_usdc(&env, &owner);
+
+    env.mock_all_auths();
+    client.init(&owner, &usdc, &None, &None, &None, &None, &None);
+
+    // Set authorized caller
+    client.set_authorized_caller(&owner, &Some(auth_caller.clone()));
+    let meta = client.get_meta();
+    assert_eq!(meta.authorized_caller, Some(auth_caller));
+
+    // Clear authorized caller
+    client.set_authorized_caller(&owner, &None);
+    let meta2 = client.get_meta();
+    assert_eq!(meta2.authorized_caller, None);
 }
 
 #[test]
